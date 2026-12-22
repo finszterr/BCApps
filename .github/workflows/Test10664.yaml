@@ -1,0 +1,73 @@
+# Fork-only workflow for testing the fix for microsoft/BCApps#10664.
+# Lives on test/* branches. Do not include it in a pull request to microsoft/BCApps.
+name: 'Test fix 10664'
+
+on:
+  push:
+    branches: [ 'test/**' ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  Test:
+    name: ${{ matrix.variant }}
+    if: github.repository_owner != 'microsoft'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # The new test must pass with the fix and fail without it.
+        variant: [ with-fix, without-fix ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            build
+            src/System Application
+            src/Tools/Test Framework
+            src/rulesets
+
+      - name: Build and test
+        shell: pwsh
+        run: ./.github/scripts/Test10664.ps1 -Variant '${{ matrix.variant }}'
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.variant }}
+          path: ci-out/results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  Compare:
+    name: New analyzer warnings
+    needs: Test
+    # Still useful when a test failed. Fails by itself if the logs are missing.
+    if: ${{ !cancelled() && github.repository_owner != 'microsoft' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Download results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          path: results
+
+      - name: Compare
+        shell: pwsh
+        run: ./.github/scripts/Compare10664.ps1 -ResultsFolder results
