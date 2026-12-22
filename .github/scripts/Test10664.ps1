@@ -16,7 +16,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Also show the error on the run's summary page, not only in the log
+trap {
+    Write-Host "::error::$($_.Exception.Message.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))"
+    break
+}
 $ProgressPreference = 'SilentlyContinue'
+# "git diff --quiet" exits with 1 when files differ, which is expected here
+$PSNativeCommandUseErrorActionPreference = $false
 
 $containerName = 'bctest'
 $testCodeunitId = '132928'
@@ -33,20 +41,20 @@ $baseCommit = 'dea591d064987b0db6a020ae9c8029672ac007fa'
 $fixedFile = 'src/System Application/App/Azure AD User Management/src/AzureADUserManagement.Codeunit.al'
 $testFile = 'src/System Application/Test/Azure AD User Management/src/AzureADUserSyncTest.Codeunit.al'
 
-function Restore-File {
-    param([string] $Commit, [string] $Path)
-    git -C $root checkout $Commit -- $Path
-    if ($LASTEXITCODE -ne 0) { throw "Could not restore $Path from $Commit" }
+# Downloaded directly, because the sparse checkout does not contain older file versions
+function Restore-BaseFile {
+    param([string] $Path)
+    $urlPath = ($Path.Split('/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+    $url = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$baseCommit/$urlPath"
+    Invoke-WebRequest -Uri $url -OutFile (Join-Path $root $Path) -UseBasicParsing
+    git -C $root diff --quiet HEAD -- $Path
+    if ($LASTEXITCODE -ne 1) { throw "$Path is the same before and after the change, so the comparison would be meaningless." }
 }
 
 if ($Variant -eq 'without-fix') {
-    git -C $root fetch --depth=1 origin $baseCommit
-    if ($LASTEXITCODE -ne 0) { throw "Could not fetch $baseCommit" }
-    Restore-File -Commit $baseCommit -Path $fixedFile
-    git -C $root diff --quiet HEAD -- $fixedFile
-    if ($LASTEXITCODE -ne 1) { throw 'Reverting the fix changed nothing, so the comparison would be meaningless.' }
+    Restore-BaseFile -Path $fixedFile
     # The new test is also left out while analyzing, and put back before it is built and run
-    Restore-File -Commit $baseCommit -Path $testFile
+    Restore-BaseFile -Path $testFile
     Write-Host 'Reverted the change for the comparison run.'
 }
 
@@ -125,7 +133,8 @@ try {
             Invoke-Analysis -Project $project
         }
         if ($Variant -eq 'without-fix' -and $project -eq 'src\System Application\Test') {
-            Restore-File -Commit 'HEAD' -Path $testFile
+            git -C $root checkout HEAD -- $testFile
+            if ($LASTEXITCODE -ne 0) { throw "Could not put back $testFile" }
         }
         Write-Host "::group::Build $project"
         $appFile = Compile-AppInBcContainer -containerName $containerName -credential $credential `

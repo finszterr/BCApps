@@ -11,6 +11,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Also show the error on the run's summary page, not only in the log
+trap {
+    Write-Host "::error::$($_.Exception.Message.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))"
+    break
+}
+
 function Get-Issue {
     param([string] $Variant)
 
