@@ -58,6 +58,23 @@ if ($Variant -eq 'without-fix') {
     Write-Host 'Reverted the change for the comparison run.'
 }
 
+# The test setup deletes all users, but BC refuses to delete a user who has logged in, and here
+# the test runner itself is logged in. Keep that one user. Only this working copy is changed,
+# in the same way for both variants. The product code and the new test stay as they are.
+function Set-TestSetupForContainer {
+    $path = Join-Path $root $testFile
+    $code = Get-Content -Path $path -Raw
+    $pattern = 'UserProperty\.DeleteAll\(\);\s+User\.DeleteAll\(\);'
+    if ([regex]::Matches($code, $pattern).Count -ne 1) { throw "Expected the user cleanup exactly once in $testFile" }
+    $replacement = @(
+        "UserProperty.SetFilter(`"User Security ID`", '<>%1', UserSecurityId());"
+        '        UserProperty.DeleteAll();'
+        "        User.SetFilter(`"User Security ID`", '<>%1', UserSecurityId());"
+        '        User.DeleteAll();'
+    ) -join "`n"
+    Set-Content -Path $path -Value ([regex]::Replace($code, $pattern, $replacement)) -NoNewline
+}
+
 # Runs Microsoft's analyzers in a separate compilation. The ruleset turns many warnings into
 # errors, so a failed compilation is accepted here as long as it produced a log to compare.
 function Invoke-Analysis {
@@ -135,6 +152,9 @@ try {
         if ($Variant -eq 'without-fix' -and $project -eq 'src\System Application\Test') {
             git -C $root checkout HEAD -- $testFile
             if ($LASTEXITCODE -ne 0) { throw "Could not put back $testFile" }
+        }
+        if ($project -eq 'src\System Application\Test') {
+            Set-TestSetupForContainer
         }
         Write-Host "::group::Build $project"
         $appFile = Compile-AppInBcContainer -containerName $containerName -credential $credential `
